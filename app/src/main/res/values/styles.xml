@@ -1,0 +1,10 @@
+<resources>
+    <color name="ozadje">#FBFAF7</color>
+    <color name="ikona">#1B1F21</color>
+    <style name="Tema" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ozadje</item>
+        <item name="android:statusBarColor">@color/ozadje</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:navigationBarColor">@color/ozadje</item>
+    </style>
+</resources>
