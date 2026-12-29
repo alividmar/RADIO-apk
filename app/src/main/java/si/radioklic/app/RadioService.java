@@ -1,5 +1,6 @@
 package si.radioklic.app;
 
+import android.app.AlarmManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -88,11 +89,49 @@ public class RadioService extends Service {
 
     static SharedPreferences prefs(Context c) { return c.getSharedPreferences("radio", MODE_PRIVATE); }
 
+    /** Besedilo v jeziku, ki je izbran v aplikaciji. */
+    static String t(Context c, String sl, String en) { return prefs(c).getBoolean("en", false) ? en : sl; }
+
     /** Pokliče odprta aplikacija ali gumb v obvestilu. */
     static void send(Context c, String action, String json) {
         Intent i = new Intent(c, RadioService.class).setAction(action);
         if (json != null) i.putExtra("json", json);
         if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i); else c.startService(i);
+    }
+
+    // Med pavzo sme Android storitev in predvajalnik na zaklenjenem zaslonu po nekaj minutah odstraniti.
+    // Zato ju takrat zamenja navadno obvestilo z istimi gumbi.
+    private boolean zaprto;
+
+    private static PendingIntent budilka(Context c) {
+        return PendingIntent.getBroadcast(c, 7, new Intent(c, Nadaljuj.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    }
+    private void caka(boolean da) {
+        AlarmManager am = (AlarmManager) getSystemService(ALARM_SERVICE);
+        am.cancel(budilka(this));
+        if (da) am.setAndAllowWhileIdle(AlarmManager.ELAPSED_REALTIME_WAKEUP, SystemClock.elapsedRealtime() + 5 * 60_000L, budilka(this));
+    }
+
+    @SuppressWarnings("deprecation")
+    static void mirno(Context c) {
+        RadioService r = self;
+        if (r != null && (r.active() || r.zaprto)) return;
+        String ime;
+        Bitmap slika;
+        try {
+            JSONObject o = new JSONObject(prefs(c).getString("zadnja", ""));
+            ime = o.optString("name", "RadioKlic");
+            slika = decode(o.optString("icon"));
+        } catch (JSONException e) { return; }
+        if (r != null) r.session.setActive(false);
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(c, CHANNEL).setTimeoutAfter(12 * 3600_000L) : new Notification.Builder(c);
+        b.setSmallIcon(R.drawable.ic_obvestilo).setContentTitle(ime).setContentText(t(c, "Ustavljeno", "Stopped")).setLargeIcon(slika)
+                .setContentIntent(PendingIntent.getActivity(c, 9, new Intent(c, MainActivity.class), PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE))
+                .setVisibility(Notification.VISIBILITY_PUBLIC).setShowWhen(false)
+                .addAction(android.R.drawable.ic_media_previous, t(c, "Prejšnja", "Previous"), action(c, PREV, 1))
+                .addAction(android.R.drawable.ic_media_play, t(c, "Predvajaj", "Play"), action(c, RESUME, 3))
+                .addAction(android.R.drawable.ic_media_next, t(c, "Naslednja", "Next"), action(c, NEXT, 4));
+        ((NotificationManager) c.getSystemService(NOTIFICATION_SERVICE)).notify(NOTIF, b.build());
     }
 
     /** Seznam postaj z ikonami je prevelik za nastavitve, zato je v svoji datoteki. */
@@ -283,11 +322,14 @@ public class RadioService extends Service {
         // Obvestilo z gumbom Predvajaj ostane, dokler ga uporabnik ne odstrani
         foreground();
         if (Build.VERSION.SDK_INT >= 24) stopForeground(STOP_FOREGROUND_DETACH);
+        caka(true);
         emit();
     }
 
     private void close() {
         if (player != null) halt("stopped");
+        zaprto = true;
+        caka(false);
         ((NotificationManager) getSystemService(NOTIFICATION_SERVICE)).cancel(NOTIF);
         stopSelf();
     }
@@ -302,7 +344,9 @@ public class RadioService extends Service {
         if (player != null) { player.release(); player = null; }
         session.release();
         if (budi.isHeld()) budi.release();
+        boolean ustavljen = !zaprto && !active();
         self = null;
+        if (ustavljen) mirno(this);     // sistem je zaprl storitev med pavzo
         super.onDestroy();
     }
 
@@ -486,18 +530,21 @@ public class RadioService extends Service {
 
     private boolean active() { return "playing".equals(state) || "loading".equals(state) || "retry".equals(state); }
 
-    private PendingIntent action(String a, int code) {
-        Intent i = new Intent(this, RadioService.class).setAction(a);
+    private PendingIntent action(String a, int code) { return action(this, a, code); }
+
+    private static PendingIntent action(Context c, String a, int code) {
+        Intent i = new Intent(c, RadioService.class).setAction(a);
         int f = PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE;
         return Build.VERSION.SDK_INT >= 26 && !CLOSE.equals(a)
-                ? PendingIntent.getForegroundService(this, code, i, f) : PendingIntent.getService(this, code, i, f);
+                ? PendingIntent.getForegroundService(c, code, i, f) : PendingIntent.getService(c, code, i, f);
     }
 
     @SuppressWarnings("deprecation")
     private void foreground() {
         boolean on = active();
-        String line = "retry".equals(state) ? "Ponovno povezujem…" : "loading".equals(state) ? "Povezujem…"
-                : "failed".equals(state) ? "Postaja ne igra" : title;
+        if (on) { zaprto = false; caka(false); }
+        String line = "retry".equals(state) ? t(this, "Ponovno povezujem…", "Reconnecting…") : "loading".equals(state) ? t(this, "Povezujem…", "Connecting…")
+                : "failed".equals(state) ? t(this, "Postaja ne igra", "Station is not playing") : title;
         MediaMetadata.Builder md = new MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, line.isEmpty() ? name : line)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, line.isEmpty() ? "RadioKlic" : name);
@@ -521,10 +568,10 @@ public class RadioService extends Service {
                 .setVisibility(Notification.VISIBILITY_PUBLIC)
                 .setOngoing(on)
                 .setShowWhen(false)
-                .addAction(android.R.drawable.ic_media_previous, "Prejšnja", action(PREV, 1))
+                .addAction(android.R.drawable.ic_media_previous, t(this, "Prejšnja", "Previous"), action(PREV, 1))
                 .addAction(on ? android.R.drawable.ic_media_pause : android.R.drawable.ic_media_play,
-                        on ? "Ustavi" : "Predvajaj", on ? action(STOP, 2) : action(RESUME, 3))
-                .addAction(android.R.drawable.ic_media_next, "Naslednja", action(NEXT, 4))
+                        on ? t(this, "Ustavi", "Stop") : t(this, "Predvajaj", "Play"), on ? action(STOP, 2) : action(RESUME, 3))
+                .addAction(android.R.drawable.ic_media_next, t(this, "Naslednja", "Next"), action(NEXT, 4))
                 .setStyle(new Notification.MediaStyle().setMediaSession(session.getSessionToken()).setShowActionsInCompactView(0, 1, 2))
                 .build();
         try {

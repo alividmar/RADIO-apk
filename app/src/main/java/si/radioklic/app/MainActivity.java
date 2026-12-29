@@ -126,7 +126,7 @@ public class MainActivity extends Activity {
         String s = String.valueOf(u.getScheme());
         if (!s.equals("https") && !s.equals("http") && !s.equals("mailto")) return;
         try { startActivity(new Intent(Intent.ACTION_VIEW, u)); }
-        catch (ActivityNotFoundException e) { Toast.makeText(this, "Ni aplikacije za to povezavo", Toast.LENGTH_SHORT).show(); }
+        catch (ActivityNotFoundException e) { Toast.makeText(this, RadioService.t(this, "Ni aplikacije za to povezavo", "No app can open this link"), Toast.LENGTH_SHORT).show(); }
     }
 
     private void state(JSONObject o) { if (web != null) web.evaluateJavascript("window.natState&&natState(" + o + ")", null); }
@@ -152,8 +152,8 @@ public class MainActivity extends Activity {
             if (u != null) {
                 try (OutputStream o = getContentResolver().openOutputStream(u, "wt")) {
                     o.write(toSave.getBytes(StandardCharsets.UTF_8));
-                    Toast.makeText(this, "Shranjeno", Toast.LENGTH_SHORT).show();
-                } catch (IOException | RuntimeException e) { Toast.makeText(this, "Shranjevanje ni uspelo", Toast.LENGTH_LONG).show(); }
+                    Toast.makeText(this, RadioService.t(this, "Shranjeno", "Saved"), Toast.LENGTH_SHORT).show();
+                } catch (IOException | RuntimeException e) { Toast.makeText(this, RadioService.t(this, "Shranjevanje ni uspelo", "Saving failed"), Toast.LENGTH_LONG).show(); }
             }
             toSave = null;
         }
@@ -172,7 +172,14 @@ public class MainActivity extends Activity {
         if (isFinishing() || web == null) return;
         RadioService r = RadioService.self;
         switch (cmd) {
-            case "play": RadioService.send(this, RadioService.PLAY, o.toString()); break;
+            case "play":
+                RadioService.send(this, RadioService.PLAY, o.toString());
+                // Enkrat vprašaj za obvestila: brez njih po daljši pavzi ni gumba na zaklenjenem zaslonu
+                if (Build.VERSION.SDK_INT >= 33 && !RadioService.prefs(this).getBoolean("vprasan", false)) {
+                    RadioService.prefs(this).edit().putBoolean("vprasan", true).apply();
+                    requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 7);
+                }
+                break;
             case "stop": if (r != null) r.stopRadio(); break;
             case "timer": if (r != null) r.setTimer(o.optInt("min"), o.optBoolean("fade", true)); break;
             case "vol":
@@ -185,7 +192,7 @@ public class MainActivity extends Activity {
                 break;
             case "cfg":
                 RadioService.prefs(this).edit().putBoolean("dvig", o.optBoolean("on")).putInt("dvigPct", o.optInt("pct", 30))
-                        .putString("besede", o.optString("kw")).putInt("staro", o.optInt("stale", 90)).putInt("naZaslonu", o.optInt("n", 9)).apply();
+                        .putString("besede", o.optString("kw")).putInt("staro", o.optInt("stale", 90)).putInt("naZaslonu", o.optInt("n", 9)).putBoolean("en", o.optBoolean("en")).apply();
                 if (r != null) r.checkBoost();
                 break;
             case "stations":
